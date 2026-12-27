@@ -1050,6 +1050,10 @@ FORCE_SEND = "--force-send" in sys.argv
 
 SENT_KEY = "__last_sent__"     # seen 파일 안에 '마지막 발송 시각'을 함께 보관
 
+# 발송에 성공한 메시지를 모아 두었다가 파일로 남긴다 (save_sent_brief 참고)
+BRIEF_FILE = os.getenv("BRIEF_FILE", "brief-output/latest.md")
+SENT_TEXTS: list[str] = []
+
 
 def already_sent_today(seen: dict) -> bool:
     return str(seen.get(SENT_KEY, ""))[:10] == now_kst().strftime("%Y-%m-%d")
@@ -1080,8 +1084,28 @@ def tg_send(text: str) -> bool:
             logger.error("→ 봇이 차단되었거나 그룹에서 제거되었습니다.")
         return False
 
+    SENT_TEXTS.append(text)
     time.sleep(0.5)
     return True
+
+
+def save_sent_brief() -> None:
+    """실제로 발송된 메시지만 태그를 떼고 BRIEF_FILE 에 저장한다(첫 줄은 KST 날짜).
+    워크플로가 이 파일을 brief-output 브랜치에 올린다. 보낸 게 없으면 파일을
+    만들지 않고, 저장에 실패해도 발송 결과에는 영향을 주지 않는다."""
+    if not SENT_TEXTS:
+        return
+    try:
+        # escape_html 의 정확한 역순. html.unescape 는 링크의 '&section=' 같은
+        # 부분까지 기호로 바꿔 버려서 쓰지 않는다.
+        body = re.sub(r"</?[bi]>", "", "\n\n".join(SENT_TEXTS))
+        body = body.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+        os.makedirs(os.path.dirname(BRIEF_FILE) or ".", exist_ok=True)
+        with open(BRIEF_FILE, "w", encoding="utf-8") as f:
+            f.write(f"{now_kst():%Y-%m-%d}\n\n{body}\n")
+        logger.info("%s 저장 — 메시지 %d개", BRIEF_FILE, len(SENT_TEXTS))
+    except Exception as exc:
+        logger.warning("%s 저장 실패(발송은 완료됨): %s", BRIEF_FILE, exc)
 
 
 TITLE_RE = re.compile(r"^(■ )?<b>(.*)</b>$", re.S)
@@ -1436,6 +1460,8 @@ def main() -> None:
     for prep in preps:
         if send_brief(prep, label) < 0:
             failed = True
+
+    save_sent_brief()
 
     if failed:
         sys.exit(1)
